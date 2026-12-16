@@ -13,6 +13,7 @@ import Card from '@/components/shared/Card';
 import { Plus, Edit, Trash2, Calendar, Trophy, CheckCircle2, Clock } from 'lucide-react';
 import { formatDate } from '@/lib/utils/dates';
 import LoadingSpinner from '@/components/shared/LoadingSpinner';
+import Modal from '@/components/shared/Modal';
 import ErrorAlert from '@/components/shared/ErrorAlert';
 
 export default function ManageActivitiesPage() {
@@ -34,6 +35,14 @@ export default function ManageActivitiesPage() {
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [childProfiles, setChildProfiles] = useState<{ id: string; name: string }[]>([]);
+  // 검증 확인 모달 (window.confirm 대체: 자동화 브라우저에서도 승인 가능하도록)
+  const [verifyConfirm, setVerifyConfirm] = useState<{
+    type: 'completion' | 'activity' | 'all';
+    id?: string;
+    title: string;
+    description: string;
+  } | null>(null);
+  const [verifyAllProgress, setVerifyAllProgress] = useState<{ done: number; total: number } | null>(null);
 
   useEffect(() => {
     if (isParent && user) {
@@ -97,10 +106,19 @@ export default function ManageActivitiesPage() {
     }
   }
 
-  // 활동 검증 (개별 할당 일회성 활동)
-  async function handleVerify(activityId: string) {
+  // 활동 검증 (개별 할당 일회성 활동) — 확인 모달 열기
+  function handleVerify(activity: Activity) {
     if (!user) return;
-    if (!confirm('이 활동을 검증하고 포인트를 지급하시겠습니까?')) return;
+    setVerifyConfirm({
+      type: 'activity',
+      id: activity.id,
+      title: '활동 검증',
+      description: `"${activity.title}" 활동을 검증하고 ${activity.points_value}포인트를 지급하시겠습니까?`,
+    });
+  }
+
+  async function executeVerifyActivity(activityId: string) {
+    if (!user) return;
 
     setActionLoading(activityId);
     try {
@@ -120,10 +138,19 @@ export default function ManageActivitiesPage() {
     }
   }
 
-  // 완료 기록 검증 (반복/전체 대상 활동)
-  async function handleVerifyCompletion(completionId: string) {
+  // 완료 기록 검증 (반복/전체 대상 활동) — 확인 모달 열기
+  function handleVerifyCompletion(completion: (typeof pendingCompletions)[number]) {
     if (!user) return;
-    if (!confirm('이 완료 기록을 검증하고 포인트를 지급하시겠습니까?')) return;
+    setVerifyConfirm({
+      type: 'completion',
+      id: completion.id,
+      title: '완료 기록 검증',
+      description: `${getChildName(completion.profile_id)} · ${completion.completed_date} · "${getActivityTitle(completion.activity_id)}" (${getActivityPoints(completion.activity_id)}포인트) 기록을 검증하고 포인트를 지급하시겠습니까?`,
+    });
+  }
+
+  async function executeVerifyCompletion(completionId: string) {
+    if (!user) return;
 
     setActionLoading(completionId);
     try {
@@ -141,6 +168,62 @@ export default function ManageActivitiesPage() {
       toast.error('완료 기록 검증 중 오류가 발생했습니다.');
     } finally {
       setActionLoading(null);
+    }
+  }
+
+  // 검증 대기 전체 승인 — 확인 모달 열기
+  function handleVerifyAll() {
+    if (!user || pendingCompletions.length === 0) return;
+    const totalPoints = pendingCompletions.reduce(
+      (sum, c) => sum + getActivityPoints(c.activity_id),
+      0
+    );
+    setVerifyConfirm({
+      type: 'all',
+      title: '전체 승인',
+      description: `검증 대기 ${pendingCompletions.length}건(총 ${totalPoints}포인트)을 모두 승인하고 포인트를 지급하시겠습니까?`,
+    });
+  }
+
+  async function executeVerifyAll() {
+    if (!user) return;
+    const targets = [...pendingCompletions];
+    setVerifyAllProgress({ done: 0, total: targets.length });
+    let successCount = 0;
+    let failCount = 0;
+    let awardedPoints = 0;
+    for (const completion of targets) {
+      const verified = await verifyCompletion(completion.id);
+      if (verified) {
+        successCount += 1;
+        awardedPoints += verified.points_awarded || 0;
+      } else {
+        failCount += 1;
+      }
+      setVerifyAllProgress((prev) =>
+        prev ? { ...prev, done: prev.done + 1 } : prev
+      );
+    }
+    setVerifyAllProgress(null);
+    await fetchPendingCompletions();
+    if (failCount === 0) {
+      toast.success(`${successCount}건 승인 완료! 총 ${awardedPoints}포인트가 지급되었습니다! 🎉`);
+    } else {
+      toast.error(`${successCount}건 승인, ${failCount}건 실패했습니다. 실패한 항목은 목록에 남아 있습니다.`);
+    }
+  }
+
+  // 확인 모달에서 승인 선택 시 실행
+  async function handleVerifyConfirm() {
+    if (!verifyConfirm) return;
+    const target = verifyConfirm;
+    setVerifyConfirm(null);
+    if (target.type === 'all') {
+      await executeVerifyAll();
+    } else if (target.type === 'completion' && target.id) {
+      await executeVerifyCompletion(target.id);
+    } else if (target.type === 'activity' && target.id) {
+      await executeVerifyActivity(target.id);
     }
   }
 
@@ -218,11 +301,25 @@ export default function ManageActivitiesPage() {
         {/* 검증 대기 완료 기록 (반복/전체 대상 활동) */}
         {pendingCompletions.length > 0 && (
           <Card padding="md" className="bg-yellow-50 border-yellow-200">
-            <div className="flex items-center gap-2 mb-4">
-              <Clock className="w-5 h-5 text-yellow-600" />
-              <h2 className="text-lg font-semibold text-yellow-800">
-                검증 대기 ({pendingCompletions.length}건)
-              </h2>
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <div className="flex items-center gap-2">
+                <Clock className="w-5 h-5 text-yellow-600" />
+                <h2 className="text-lg font-semibold text-yellow-800">
+                  검증 대기 ({pendingCompletions.length}건)
+                </h2>
+              </div>
+              <Button
+                size="sm"
+                data-testid="verify-all-button"
+                onClick={handleVerifyAll}
+                disabled={verifyAllProgress !== null}
+                loading={verifyAllProgress !== null}
+                icon={<CheckCircle2 className="w-4 h-4" />}
+              >
+                {verifyAllProgress
+                  ? `승인 중... ${verifyAllProgress.done}/${verifyAllProgress.total}`
+                  : `전체 승인 (${pendingCompletions.length}건)`}
+              </Button>
             </div>
             <div className="space-y-3">
               {pendingCompletions.map((completion) => (
@@ -240,8 +337,9 @@ export default function ManageActivitiesPage() {
                   </div>
                   <Button
                     size="sm"
-                    onClick={() => handleVerifyCompletion(completion.id)}
-                    disabled={actionLoading === completion.id}
+                    data-testid={`verify-button-${completion.id}`}
+                    onClick={() => handleVerifyCompletion(completion)}
+                    disabled={actionLoading === completion.id || verifyAllProgress !== null}
                     loading={actionLoading === completion.id}
                     icon={<CheckCircle2 className="w-4 h-4" />}
                   >
@@ -333,7 +431,7 @@ export default function ManageActivitiesPage() {
                         <Button
                           variant="primary"
                           size="sm"
-                          onClick={() => handleVerify(activity.id)}
+                          onClick={() => handleVerify(activity)}
                           disabled={actionLoading === activity.id}
                           loading={actionLoading === activity.id}
                           icon={<CheckCircle2 className="w-4 h-4" />}
@@ -367,6 +465,34 @@ export default function ManageActivitiesPage() {
             })}
           </div>
         )}
+
+        {/* 검증 확인 모달 */}
+        <Modal
+          isOpen={verifyConfirm !== null}
+          onClose={() => setVerifyConfirm(null)}
+          title={verifyConfirm?.title}
+          size="sm"
+          footer={
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="ghost"
+                data-testid="verify-cancel-button"
+                onClick={() => setVerifyConfirm(null)}
+              >
+                취소
+              </Button>
+              <Button
+                data-testid="verify-confirm-button"
+                onClick={handleVerifyConfirm}
+                icon={<CheckCircle2 className="w-4 h-4" />}
+              >
+                승인
+              </Button>
+            </div>
+          }
+        >
+          <p className="text-gray-700">{verifyConfirm?.description}</p>
+        </Modal>
 
         {/* 활동 생성/수정 폼 */}
         <ActivityForm
