@@ -12,6 +12,7 @@ import { CheckCircle2, XCircle, Gift, RefreshCw, User } from 'lucide-react';
 import { formatDate } from '@/lib/utils/dates';
 import LoadingSpinner from '@/components/shared/LoadingSpinner';
 import ErrorAlert from '@/components/shared/ErrorAlert';
+import Modal from '@/components/shared/Modal';
 
 export default function RewardRedemptionsPage() {
   const { user, isParent } = useAuth();
@@ -26,6 +27,12 @@ export default function RewardRedemptionsPage() {
   } = useRewardStore();
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
   const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<{
+    redemptionIds: string[];
+    status: RedemptionStatus;
+    title: string;
+    message: string;
+  } | null>(null);
 
   useEffect(() => {
     if (isParent && user) {
@@ -47,8 +54,10 @@ export default function RewardRedemptionsPage() {
     return rewards.find((r) => r.id === rewardId);
   }
 
-  // 교환 상태 업데이트
-  async function handleUpdateStatus(
+  const pendingRedemptions = redemptions.filter((r) => r.status === 'pending');
+
+  // 교환 상태 업데이트 확인 모달 열기
+  function handleUpdateStatus(
     redemptionId: string,
     status: RedemptionStatus
   ) {
@@ -60,28 +69,49 @@ export default function RewardRedemptionsPage() {
     const reward = getRewardInfo(redemption.reward_id);
     const rewardTitle = reward?.title || '보상';
 
-    let confirmMessage = '';
+    let message = '';
     if (status === 'approved') {
-      confirmMessage = `${rewardTitle} 교환을 승인하시겠습니까?`;
+      message = `${rewardTitle} 교환을 승인하시겠습니까? (${redemption.points_spent}P)`;
     } else if (status === 'rejected') {
-      confirmMessage = `${rewardTitle} 교환을 거부하시겠습니까? (포인트는 이미 차감되었습니다)`;
+      message = `${rewardTitle} 교환을 거부하시겠습니까? (포인트는 이미 차감되었습니다)`;
     } else if (status === 'fulfilled') {
-      confirmMessage = `${rewardTitle} 교환이 완료되었나요?`;
+      message = `${rewardTitle} 교환이 완료되었나요?`;
     }
 
-    if (!confirm(confirmMessage)) return;
+    setPendingAction({
+      redemptionIds: [redemptionId],
+      status,
+      title: status === 'approved' ? '교환 승인' : status === 'rejected' ? '교환 거부' : '교환 완료',
+      message,
+    });
+  }
 
-    setActionLoading(redemptionId);
+  // 대기중 요청 전체 승인 확인 모달 열기
+  function handleApproveAll() {
+    if (!user || pendingRedemptions.length === 0) return;
+    const totalPoints = pendingRedemptions.reduce((sum, r) => sum + r.points_spent, 0);
+    setPendingAction({
+      redemptionIds: pendingRedemptions.map((r) => r.id),
+      status: 'approved',
+      title: '전체 승인',
+      message: `대기중인 교환 요청 ${pendingRedemptions.length}건(총 ${totalPoints}P)을 모두 승인하시겠습니까?`,
+    });
+  }
+
+  async function handleConfirmAction() {
+    if (!user || !pendingAction) return;
+    const { redemptionIds, status } = pendingAction;
+    setPendingAction(null);
+    setActionLoading(redemptionIds[0]);
     try {
-      const updatedRedemption = await updateRedemptionStatus(
-        redemptionId,
-        status,
-        status === 'fulfilled' ? user.id : undefined
-      );
-      if (updatedRedemption) {
-        // 교환 내역 새로고침
-        await fetchRedemptions();
+      for (const redemptionId of redemptionIds) {
+        await updateRedemptionStatus(
+          redemptionId,
+          status,
+          status === 'fulfilled' ? user.id : undefined
+        );
       }
+      await fetchRedemptions();
     } catch (err) {
       console.error('Error updating redemption status:', err);
     } finally {
@@ -100,6 +130,17 @@ export default function RewardRedemptionsPage() {
               아이들의 보상 교환 요청을 승인하거나 거부하세요
             </p>
           </div>
+          <div className="flex gap-2">
+          {pendingRedemptions.length > 0 && (
+            <Button
+              onClick={handleApproveAll}
+              variant="primary"
+              data-testid="redemption-approve-all-button"
+              icon={<CheckCircle2 className="w-5 h-5" />}
+            >
+              전체 승인 ({pendingRedemptions.length}건)
+            </Button>
+          )}
           <Button
             onClick={() => fetchRedemptions()}
             variant="ghost"
@@ -108,6 +149,7 @@ export default function RewardRedemptionsPage() {
           >
             새로고침
           </Button>
+          </div>
         </div>
 
         {/* 필터 */}
@@ -198,6 +240,7 @@ export default function RewardRedemptionsPage() {
                           <Button
                             variant="primary"
                             size="sm"
+                            data-testid={`redemption-approve-button-${redemption.id}`}
                             onClick={() => handleUpdateStatus(redemption.id, 'approved')}
                             disabled={actionLoading === redemption.id}
                             loading={actionLoading === redemption.id}
@@ -235,6 +278,34 @@ export default function RewardRedemptionsPage() {
             })}
           </div>
         )}
+
+        {/* 교환 상태 확인 모달 */}
+        <Modal
+          isOpen={pendingAction !== null}
+          onClose={() => setPendingAction(null)}
+          title={pendingAction?.title}
+          size="sm"
+          footer={
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="ghost"
+                data-testid="redemption-cancel-button"
+                onClick={() => setPendingAction(null)}
+              >
+                취소
+              </Button>
+              <Button
+                data-testid="redemption-confirm-button"
+                onClick={handleConfirmAction}
+                icon={<CheckCircle2 className="w-4 h-4" />}
+              >
+                확인
+              </Button>
+            </div>
+          }
+        >
+          <p className="text-gray-700">{pendingAction?.message}</p>
+        </Modal>
       </div>
     </ProtectedRoute>
   );
